@@ -14,6 +14,7 @@ class OverlayView(c: Context) : View(c) {
     var lines = false
     var scanned = false
     @Volatile var kbOpen = false
+    @Volatile var preview: Bitmap? = null
     var bx = 0f
     var by = 0f
     var kx = 0f
@@ -37,6 +38,7 @@ class OverlayView(c: Context) : View(c) {
     private val keyTxt = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = 18f * dn; textAlign = Paint.Align.CENTER }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.BLACK; style = Paint.Style.STROKE; strokeWidth = 2f * dn }
+    private val pvEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 2f * dn }
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF00E676.toInt(); style = Paint.Style.STROKE; strokeWidth = 3f * dn }
     private val arrow = Path().apply {
         moveTo(0f, 0f); lineTo(0f, 38f); lineTo(9f, 29f); lineTo(16f, 44f)
@@ -91,6 +93,14 @@ class OverlayView(c: Context) : View(c) {
     }
 
     override fun onDraw(c: Canvas) {
+        val pv = preview
+        if (pv != null) {
+            val w = 90f * dn
+            val h = w * pv.height / pv.width
+            val dst = RectF(8f * dn, 48f * dn, 8f * dn + w, 48f * dn + h)
+            c.drawBitmap(pv, null, dst, null)
+            c.drawRect(dst, pvEdge)
+        }
         val p = pts
         if (p == null) {
             if (!scanned) c.drawText("Scanning hand... show your open palm", width / 2f, 120f * dn, txt)
@@ -120,7 +130,7 @@ class OverlayView(c: Context) : View(c) {
         c.drawPath(arrow, fill)
         c.drawPath(arrow, edge)
         c.restore()
-        if (mode == "SCROLL") c.drawText("SCROLL", sx, sy - 28f * dn, txt)
+        if (mode.isNotEmpty() && mode != "POINT" && mode != "CLICK") c.drawText(mode, sx, sy - 28f * dn, txt)
         if (abs(px - sx) + abs(py - sy) > 1f) postInvalidateOnAnimation()
     }
 }
