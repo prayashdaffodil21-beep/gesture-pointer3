@@ -1,5 +1,6 @@
 package com.gesture.pointer
 
+import android.accessibilityservice.AccessibilityService
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -13,6 +14,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Size
+import android.view.View
 import android.view.WindowManager
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -37,11 +39,21 @@ class CameraService : LifecycleService() {
     private val exec = Executors.newSingleThreadExecutor()
     private var sw = 1080f
     private var sh = 2400f
+    private var dn = 3f
     private var px = 0f
     private var py = 0f
+    private var bx = 0f
+    private var by = 0f
+    private var br = 0f
     private var pinched = false
+    private var pinchStart = 0L
+    private var pinchPos: PointF? = null
+    private var tripleSince = 0L
+    private var shotDone = false
+    private var lastShot = 0L
     private var lastTap = 0L
     private var lastSwipe = 0L
+    private var firstSeen = 0L
     private var inTwo = false
     private var ax = 0f
     private var ay = 0f
@@ -62,9 +74,12 @@ class CameraService : LifecycleService() {
         val dm = DisplayMetrics()
         @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
         sw = dm.widthPixels.toFloat(); sh = dm.heightPixels.toFloat()
+        dn = resources.displayMetrics.density
         px = sw / 2; py = sh / 2
+        bx = sw - 40f * dn; by = sh - 180f * dn; br = 26f * dn
 
         overlay = OverlayView(this)
+        overlay.bx = bx; overlay.by = by; overlay.br = br
         val lp = WindowManager.LayoutParams(
             -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -114,15 +129,39 @@ class CameraService : LifecycleService() {
         }
     }
 
-    private fun mapX(x: Float) = ((x - 0.15f) / 0.7f).coerceIn(0f, 1f) * sw
-    private fun mapY(y: Float) = ((y - 0.15f) / 0.6f).coerceIn(0f, 1f) * sh
+    private fun mapX(x: Float) = ((x - 0.28f) / 0.44f).coerceIn(0f, 1f) * sw
+    private fun mapY(y: Float) = ((y - 0.25f) / 0.4f).coerceIn(0f, 1f) * sh
 
     private fun lost() {
         missing++
         if (missing == 8) {
-            inTwo = false; pinched = false
-            overlay.post { overlay.set(null, px, py, "") }
+            inTwo = false; pinched = false; pinchPos = null
+            overlay.post { overlay.set(null, px, py, "", false) }
         }
+    }
+
+    private fun doTap(pos: PointF, now: Long) {
+        px = pos.x; py = pos.y
+        hist.clear()
+        overlay.flash = now
+        if (hypot(px - bx, py - by) < br * 1.4f) closeApp()
+        else GestureAccess.instance?.stroke(px, py, px, py, 40)
+    }
+
+    private fun closeApp() {
+        val g = GestureAccess.instance ?: return
+        g.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        overlay.postDelayed({
+            GestureAccess.instance?.stroke(sw / 2, sh * 0.55f, sw / 2, sh * 0.08f, 200)
+        }, 900)
+    }
+
+    private fun screenshot() {
+        overlay.post { overlay.visibility = View.INVISIBLE }
+        overlay.postDelayed({
+            GestureAccess.instance?.performGlobalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+        }, 300)
+        overlay.postDelayed({ overlay.visibility = View.VISIBLE }, 1500)
     }
 
     private fun handle(l: List<NormalizedLandmark>) {
@@ -131,8 +170,11 @@ class CameraService : LifecycleService() {
         fun ext(t: Int, p: Int) = d(t, 0) > d(p, 0) * 1.15f
         val size = max(d(0, 9), 0.01f)
         val ratio = d(4, 8) / size
+        val ratioM = d(4, 12) / size
+        val gapIM = d(8, 12) / size
         val two = ext(8, 6) && ext(12, 10) && !ext(16, 14) && !ext(20, 18) && ratio > 0.5f
         val now = SystemClock.uptimeMillis()
+        if (firstSeen == 0L) firstSeen = now
         var mode = "POINT"
 
         if (two) {
@@ -149,30 +191,53 @@ class CameraService : LifecycleService() {
                 ax = cx; ay = cy; at = now
             }
             pinched = false
+            pinchPos = null
         } else {
             inTwo = false
             val pinching = if (pinched) ratio < 0.45f else ratio < 0.3f
-            if (!pinched && pinching && now - lastTap > 600) {
-                val pos = hist.firstOrNull() ?: PointF(px, py)
-                px = pos.x; py = pos.y
-                GestureAccess.instance?.stroke(px, py, px, py, 40)
-                lastTap = now
-                overlay.flash = now
-                hist.clear()
+            if (!pinched && pinching) {
+                pinchStart = now
+                pinchPos = hist.firstOrNull() ?: PointF(px, py)
+                tripleSince = 0L
+                shotDone = false
             }
-            pinched = pinching
             if (pinching) {
                 mode = "CLICK"
-            } else {
-                px += (mapX(l[8].x()) - px) * 0.4f
-                py += (mapY(l[8].y()) - py) * 0.4f
+                if (ratioM < 0.25f && gapIM < 0.3f) {
+                    if (tripleSince == 0L) tripleSince = now
+                    else if (!shotDone && now - tripleSince > 300 && now - lastShot > 2500) {
+                        shotDone = true
+                        lastShot = now
+                        screenshot()
+                    }
+                } else {
+                    tripleSince = 0L
+                }
+            }
+            if (pinched && !pinching) {
+                val pos = pinchPos
+                if (!shotDone && pos != null && now - pinchStart < 900 && now - lastTap > 350) {
+                    doTap(pos, now)
+                    lastTap = now
+                }
+                pinchPos = null
+            }
+            pinched = pinching
+            if (!pinching) {
+                val ddx = mapX(l[8].x()) - px
+                val ddy = mapY(l[8].y()) - py
+                if (hypot(ddx, ddy) > 3f * dn) {
+                    px += ddx * 0.55f
+                    py += ddy * 0.55f
+                }
                 hist.addLast(PointF(px, py))
                 if (hist.size > 6) hist.removeFirst()
             }
         }
         val pts = FloatArray(42) { if (it % 2 == 0) mapX(l[it / 2].x()) else mapY(l[it / 2].y()) }
         val fx = px; val fy = py; val fm = mode
-        overlay.post { overlay.set(pts, fx, fy, fm) }
+        val showLines = now - firstSeen < 3000
+        overlay.post { overlay.set(pts, fx, fy, fm, showLines) }
     }
 
     private fun swipe(dx: Float, dy: Float) {
