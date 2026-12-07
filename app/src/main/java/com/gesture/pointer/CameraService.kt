@@ -44,6 +44,8 @@ class CameraService : LifecycleService() {
     private var py = 0f
     private var bx = 0f
     private var by = 0f
+    private var kx = 0f
+    private var ky = 0f
     private var br = 0f
     private var pinched = false
     private var pinchStart = 0L
@@ -76,10 +78,15 @@ class CameraService : LifecycleService() {
         sw = dm.widthPixels.toFloat(); sh = dm.heightPixels.toFloat()
         dn = resources.displayMetrics.density
         px = sw / 2; py = sh / 2
-        bx = sw - 40f * dn; by = sh - 180f * dn; br = 26f * dn
+        bx = sw - 34f * dn; by = sh * 0.42f
+        kx = bx; ky = by + 62f * dn
+        br = 24f * dn
 
         overlay = OverlayView(this)
-        overlay.bx = bx; overlay.by = by; overlay.br = br
+        overlay.bx = bx; overlay.by = by
+        overlay.kx = kx; overlay.ky = ky
+        overlay.br = br
+        overlay.buildKeys(sw, sh)
         val lp = WindowManager.LayoutParams(
             -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
@@ -129,8 +136,8 @@ class CameraService : LifecycleService() {
         }
     }
 
-    private fun mapX(x: Float) = ((x - 0.28f) / 0.44f).coerceIn(0f, 1f) * sw
-    private fun mapY(y: Float) = ((y - 0.25f) / 0.4f).coerceIn(0f, 1f) * sh
+    private fun mapX(x: Float) = ((x - 0.25f) / 0.5f).coerceIn(0f, 1f) * sw
+    private fun mapY(y: Float) = ((y - 0.2f) / 0.45f).coerceIn(0f, 1f) * sh
 
     private fun lost() {
         missing++
@@ -144,8 +151,15 @@ class CameraService : LifecycleService() {
         px = pos.x; py = pos.y
         hist.clear()
         overlay.flash = now
-        if (hypot(px - bx, py - by) < br * 1.4f) closeApp()
-        else GestureAccess.instance?.stroke(px, py, px, py, 40)
+        val g = GestureAccess.instance
+        if (hypot(px - bx, py - by) < br * 1.4f) {
+            closeApp()
+        } else if (hypot(px - kx, py - ky) < br * 1.4f) {
+            overlay.post { overlay.kbOpen = !overlay.kbOpen }
+        } else {
+            val key = if (overlay.kbOpen) overlay.keyAt(px, py) else null
+            if (key != null) g?.typeKey(key) else g?.stroke(px, py, px, py, 60)
+        }
     }
 
     private fun closeApp() {
@@ -184,17 +198,17 @@ class CameraService : LifecycleService() {
             if (!inTwo) { inTwo = true; ax = cx; ay = cy; at = now }
             val dx = cx - ax
             val dy = cy - ay
-            if (now - lastSwipe > 700 && max(abs(dx), abs(dy)) > 0.1f) {
+            if (now - lastSwipe > 450 && max(abs(dx), abs(dy)) > 0.06f) {
                 swipe(dx, dy)
                 lastSwipe = now; ax = cx; ay = cy; at = now
-            } else if (now - at > 800) {
+            } else if (now - at > 700) {
                 ax = cx; ay = cy; at = now
             }
             pinched = false
             pinchPos = null
         } else {
             inTwo = false
-            val pinching = if (pinched) ratio < 0.45f else ratio < 0.3f
+            val pinching = if (pinched) ratio < 0.5f else ratio < 0.33f
             if (!pinched && pinching) {
                 pinchStart = now
                 pinchPos = hist.firstOrNull() ?: PointF(px, py)
@@ -216,7 +230,8 @@ class CameraService : LifecycleService() {
             }
             if (pinched && !pinching) {
                 val pos = pinchPos
-                if (!shotDone && pos != null && now - pinchStart < 900 && now - lastTap > 350) {
+                val gap = if (overlay.kbOpen) 250 else 350
+                if (!shotDone && pos != null && now - pinchStart < 900 && now - lastTap > gap) {
                     doTap(pos, now)
                     lastTap = now
                 }
@@ -226,10 +241,10 @@ class CameraService : LifecycleService() {
             if (!pinching) {
                 val ddx = mapX(l[8].x()) - px
                 val ddy = mapY(l[8].y()) - py
-                if (hypot(ddx, ddy) > 3f * dn) {
-                    px += ddx * 0.55f
-                    py += ddy * 0.55f
-                }
+                val dist = hypot(ddx, ddy) / dn
+                val a = (0.12f + dist / 150f).coerceAtMost(0.75f)
+                px += ddx * a
+                py += ddy * a
                 hist.addLast(PointF(px, py))
                 if (hist.size > 6) hist.removeFirst()
             }
@@ -242,14 +257,14 @@ class CameraService : LifecycleService() {
 
     private fun swipe(dx: Float, dy: Float) {
         val g = GestureAccess.instance ?: return
-        val cx = sw / 2
-        val cy = sh / 2
         if (abs(dx) > abs(dy)) {
             val s = if (dx > 0) 1 else -1
-            g.stroke(cx - s * sw * 0.3f, cy, cx + s * sw * 0.3f, cy, 220)
+            val y = py.coerceIn(sh * 0.15f, sh * 0.85f)
+            g.stroke(sw / 2 - s * sw * 0.3f, y, sw / 2 + s * sw * 0.3f, y, 220)
         } else {
             val s = if (dy > 0) 1 else -1
-            g.stroke(cx, cy - s * sh * 0.2f, cx, cy + s * sh * 0.2f, 250)
+            val x = px.coerceIn(sw * 0.1f, sw * 0.9f)
+            g.stroke(x, sh / 2 - s * sh * 0.18f, x, sh / 2 + s * sh * 0.18f, 250)
         }
     }
 
