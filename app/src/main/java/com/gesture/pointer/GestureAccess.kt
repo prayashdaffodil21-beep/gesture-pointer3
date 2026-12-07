@@ -12,7 +12,16 @@ import android.view.accessibility.AccessibilityNodeInfo
 class GestureAccess : AccessibilityService() {
     companion object { @Volatile var instance: GestureAccess? = null }
 
-    override fun onServiceConnected() { instance = this }
+    override fun onServiceConnected() {
+        instance = this
+        if (Cfg(this).b("auto")) {
+            try {
+                startForegroundService(Intent(this, CameraService::class.java))
+            } catch (e: Exception) {
+            }
+        }
+    }
+
     override fun onUnbind(intent: Intent?): Boolean { instance = null; return super.onUnbind(intent) }
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
     override fun onInterrupt() {}
@@ -23,6 +32,17 @@ class GestureAccess : AccessibilityService() {
         if (x1 != x2 || y1 != y2) p.lineTo(x2, y2)
         val g = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(p, 0, dur)).build()
+        dispatchGesture(g, null, null)
+    }
+
+    fun pinch(cx: Float, cy: Float, r1: Float, r2: Float) {
+        val p1 = Path()
+        p1.moveTo(cx - r1, cy); p1.lineTo(cx - r2, cy)
+        val p2 = Path()
+        p2.moveTo(cx + r1, cy); p2.lineTo(cx + r2, cy)
+        val g = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0, 300))
+            .addStroke(GestureDescription.StrokeDescription(p2, 0, 300)).build()
         dispatchGesture(g, null, null)
     }
 
