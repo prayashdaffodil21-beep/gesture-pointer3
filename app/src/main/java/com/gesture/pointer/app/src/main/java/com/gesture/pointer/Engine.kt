@@ -58,6 +58,17 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
 
     private fun act(a: Int) { GestureAccess.instance?.performGlobalAction(a) }
 
+    private fun off(): IntArray {
+        val a = IntArray(2)
+        overlay.getLocationOnScreen(a)
+        return a
+    }
+
+    private fun stroke(x1: Float, y1: Float, x2: Float, y2: Float, dur: Long) {
+        val o = off()
+        GestureAccess.instance?.stroke(x1 + o[0], y1 + o[1], x2 + o[0], y2 + o[1], dur)
+    }
+
     private fun held(k: String, cond: Boolean, ms: Long, now: Long): Boolean {
         if (!cond) { since.remove(k); return false }
         val s = since[k]
@@ -83,6 +94,16 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
 
     fun lost() {
         missing++
+        val now = SystemClock.uptimeMillis()
+        if (missing == 3 && pinched) {
+            val pos = pinchPos
+            if (!shotDone && pos != null && now - pinchStart < 1500 && now - lastTap > 300) {
+                doTap(pos, now)
+                lastTap = now
+            }
+            pinched = false
+            pinchPos = null
+        }
         if (missing == 8) {
             inTwo = false; pinched = false; pinchPos = null; zoomRef = 0f
             since.clear()
@@ -94,21 +115,20 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         px = pos.x; py = pos.y
         hist.clear()
         overlay.flash = now
-        val g = GestureAccess.instance
         if (hypot(px - bx, py - by) < br * 1.4f) {
             closeApp()
         } else if (hypot(px - kx, py - ky) < br * 1.4f) {
             overlay.post { overlay.kbOpen = !overlay.kbOpen }
         } else {
             val key = if (overlay.kbOpen) overlay.keyAt(px, py) else null
-            if (key != null) g?.typeKey(key) else g?.stroke(px, py, px, py, 60)
+            if (key != null) GestureAccess.instance?.typeKey(key) else stroke(px, py, px, py, 80)
         }
     }
 
     private fun closeApp() {
         act(AccessibilityService.GLOBAL_ACTION_RECENTS)
         overlay.postDelayed({
-            GestureAccess.instance?.stroke(sw / 2, sh * 0.55f, sw / 2, sh * 0.08f, 200)
+            stroke(sw / 2, sh * 0.55f, sw / 2, sh * 0.08f, 200)
         }, 900)
     }
 
@@ -123,11 +143,11 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
     private fun zoom(zin: Boolean) {
         val a = sw * 0.06f
         val b = sw * 0.30f
-        GestureAccess.instance?.pinch(sw / 2, sh / 2, if (zin) a else b, if (zin) b else a)
+        val o = off()
+        GestureAccess.instance?.pinch(sw / 2 + o[0], sh / 2 + o[1], if (zin) a else b, if (zin) b else a)
     }
 
     private fun swipe(dx: Float, dy: Float) {
-        val g = GestureAccess.instance ?: return
         if (abs(dx) <= abs(dy) && dy > 0 && cfg.b("notif") && py < sh * 0.12f) {
             act(if (px < sw / 2) AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS else AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS)
             return
@@ -135,11 +155,11 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         if (abs(dx) > abs(dy)) {
             val s = if (dx > 0) 1 else -1
             val y = py.coerceIn(sh * 0.15f, sh * 0.85f)
-            g.stroke(sw / 2 - s * sw * 0.3f, y, sw / 2 + s * sw * 0.3f, y, 220)
+            stroke(sw / 2 - s * sw * 0.3f, y, sw / 2 + s * sw * 0.3f, y, 220)
         } else {
             val s = if (dy > 0) 1 else -1
             val x = px.coerceIn(sw * 0.1f, sw * 0.9f)
-            g.stroke(x, sh / 2 - s * sh * 0.18f, x, sh / 2 + s * sh * 0.18f, 250)
+            stroke(x, sh / 2 - s * sh * 0.18f, x, sh / 2 + s * sh * 0.18f, 250)
         }
     }
 
@@ -257,7 +277,7 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         inTwo = false
 
         val stab = cfg.b("stab")
-        val pinching = if (pinched) ratio < 0.5f else ratio < 0.33f
+        val pinching = if (pinched) ratio < 0.6f else ratio < 0.4f
         if (!pinched && pinching) {
             pinchStart = now
             pinchPos = if (stab) PointF(px, py) else (hist.firstOrNull() ?: PointF(px, py))
@@ -280,15 +300,15 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         }
         if (pinched && !pinching) {
             val pos = pinchPos
-            val gap = if (overlay.kbOpen) 250 else 350
-            if (!shotDone && pos != null && now - pinchStart < 900 && now - lastTap > gap) {
+            val gap = if (overlay.kbOpen) 200 else 300
+            if (!shotDone && pos != null && now - pinchStart < 1500 && now - lastTap > gap) {
                 doTap(pos, now)
                 lastTap = now
             }
             pinchPos = null
         }
         pinched = pinching
-        val freeze = pinching || (stab && ratio < 0.5f)
+        val freeze = pinching || (stab && ratio < 0.55f)
         if (!freeze) {
             val a0 = 0.02f + (100 - cfg.i("smooth")) * 0.0025f
             val ddx = mapX(l[8].x()) - px
