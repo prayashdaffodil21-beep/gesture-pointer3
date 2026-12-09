@@ -19,14 +19,13 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
     private var py = sh / 2
     private val bx = sw - 34f * dn
     private val by = sh * 0.42f
-    private val kx = bx
-    private val ky = by + 62f * dn
     private val br = 24f * dn
     private var spX = 0.5f
     private var spY = 0.45f
     var lastHand = SystemClock.uptimeMillis()
     private var paused = false
     private var pinched = false
+    private var tapped = false
     private var pinchStart = 0L
     private var pinchPos: PointF? = null
     private var tripleSince = 0L
@@ -39,16 +38,17 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
     private var zoomRef = 0f
     private var firstSeen = 0L
     private var inTwo = false
+    private var locked = false
+    private var dwellSince = 0L
     private var ax = 0f
     private var ay = 0f
     private var at = 0L
     private var missing = 0
 
     init {
-        overlay.bx = bx; overlay.by = by
-        overlay.kx = kx; overlay.ky = ky
+        overlay.bx = bx
+        overlay.by = by
         overlay.br = br
-        overlay.buildKeys(sw, sh)
     }
 
     val idle: Boolean get() = SystemClock.uptimeMillis() - lastHand > 3000
@@ -89,6 +89,7 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         val fx = px
         val fy = py
         val lines = now - firstSeen < 3000
+        overlay.locked = locked
         overlay.post { overlay.set(pts, fx, fy, mode, lines) }
     }
 
@@ -97,7 +98,7 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         val now = SystemClock.uptimeMillis()
         if (missing == 3 && pinched) {
             val pos = pinchPos
-            if (!shotDone && pos != null && now - pinchStart < 1500 && now - lastTap > 300) {
+            if (!tapped && !shotDone && pos != null && now - pinchStart < 1500 && now - lastTap > 250) {
                 doTap(pos, now)
                 lastTap = now
             }
@@ -115,14 +116,9 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         px = pos.x; py = pos.y
         hist.clear()
         overlay.flash = now
-        if (hypot(px - bx, py - by) < br * 1.4f) {
-            closeApp()
-        } else if (hypot(px - kx, py - ky) < br * 1.4f) {
-            overlay.post { overlay.kbOpen = !overlay.kbOpen }
-        } else {
-            val key = if (overlay.kbOpen) overlay.keyAt(px, py) else null
-            if (key != null) GestureAccess.instance?.typeKey(key) else stroke(px, py, px, py, 80)
-        }
+        if (cfg.b("hlock")) { locked = true; dwellSince = 0L }
+        if (hypot(px - bx, py - by) < br * 1.4f) closeApp()
+        else stroke(px, py, px, py, 80)
     }
 
     private fun closeApp() {
@@ -280,9 +276,17 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         val pinching = if (pinched) ratio < 0.6f else ratio < 0.4f
         if (!pinched && pinching) {
             pinchStart = now
-            pinchPos = if (stab) PointF(px, py) else (hist.firstOrNull() ?: PointF(px, py))
+            val p0 = if (stab) PointF(px, py) else (hist.firstOrNull() ?: PointF(px, py))
+            pinchPos = p0
             tripleSince = 0L
             shotDone = false
+            tapped = false
+            val tripleLike = cfg.b("shot") && ratioM < 0.32f && gapIM < 0.38f
+            if (!tripleLike && now - lastTap > 250) {
+                doTap(p0, now)
+                lastTap = now
+                tapped = true
+            }
         }
         var mode = "POINT"
         if (pinching) {
@@ -300,25 +304,42 @@ class Engine(ctx: Context, private val overlay: OverlayView, private val sw: Flo
         }
         if (pinched && !pinching) {
             val pos = pinchPos
-            val gap = if (overlay.kbOpen) 200 else 300
-            if (!shotDone && pos != null && now - pinchStart < 1500 && now - lastTap > gap) {
+            if (!tapped && !shotDone && pos != null && now - pinchStart < 1500 && now - lastTap > 250) {
                 doTap(pos, now)
                 lastTap = now
             }
             pinchPos = null
         }
         pinched = pinching
+
         val freeze = pinching || (stab && ratio < 0.55f)
         if (!freeze) {
-            val a0 = 0.02f + (100 - cfg.i("smooth")) * 0.0025f
-            val ddx = mapX(l[8].x()) - px
-            val ddy = mapY(l[8].y()) - py
-            val dist = hypot(ddx, ddy) / dn
-            val a = (a0 + dist / 150f).coerceAtMost(0.75f)
-            px += ddx * a
-            py += ddy * a
-            hist.addLast(PointF(px, py))
-            if (hist.size > 6) hist.removeFirst()
+            val tx = mapX(l[8].x())
+            val ty = mapY(l[8].y())
+            if (cfg.b("hlock")) {
+                val away = hypot(tx - px, ty - py)
+                if (locked) {
+                    if (away > 28f * dn) { locked = false; dwellSince = 0L }
+                } else if (away < 12f * dn) {
+                    if (dwellSince == 0L) dwellSince = now
+                    else if (now - dwellSince > 250) locked = true
+                } else {
+                    dwellSince = 0L
+                }
+            } else {
+                locked = false
+            }
+            if (!locked) {
+                val a0 = 0.06f + (100 - cfg.i("smooth")) * 0.003f
+                val ddx = tx - px
+                val ddy = ty - py
+                val dist = hypot(ddx, ddy) / dn
+                val a = (a0 + dist / 90f).coerceAtMost(0.9f)
+                px += ddx * a
+                py += ddy * a
+                hist.addLast(PointF(px, py))
+                if (hist.size > 6) hist.removeFirst()
+            }
         }
         show(l, mode, now)
     }
