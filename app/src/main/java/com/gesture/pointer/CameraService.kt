@@ -24,6 +24,7 @@ import com.google.mediapipe.tasks.core.BaseOptions
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
 import java.util.concurrent.Executors
+import kotlin.math.max
 
 class CameraService : LifecycleService() {
     private lateinit var wm: WindowManager
@@ -33,6 +34,7 @@ class CameraService : LifecycleService() {
     private lateinit var cfg: Cfg
     private val exec = Executors.newSingleThreadExecutor()
     private var lastProc = 0L
+    private var lastTs = 0L
 
     override fun onCreate() {
         super.onCreate()
@@ -61,7 +63,7 @@ class CameraService : LifecycleService() {
 
         val opts = HandLandmarker.HandLandmarkerOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetPath("hand_landmarker.task").build())
-            .setRunningMode(RunningMode.IMAGE)
+            .setRunningMode(RunningMode.VIDEO)
             .setNumHands(2)
             .setMinHandDetectionConfidence(0.5f)
             .setMinHandPresenceConfidence(0.5f)
@@ -97,7 +99,9 @@ class CameraService : LifecycleService() {
             overlay.preview = if (showPv)
                 Bitmap.createScaledBitmap(bmp, 160, (160f * bmp.height / bmp.width).toInt(), false)
             else null
-            val res = landmarker.detect(BitmapImageBuilder(bmp).build())
+            val ts = max(now, lastTs + 1)
+            lastTs = ts
+            val res = landmarker.detectForVideo(BitmapImageBuilder(bmp).build(), ts)
             val all = res.landmarks()
             if (all.isEmpty()) {
                 engine.lost()
